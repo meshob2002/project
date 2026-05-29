@@ -80,16 +80,39 @@ class ReportAgent:
             )
 
     def build_html(self, answer: str, datasets: list[dict]) -> str:
-        content = self._narrate(answer, datasets)
+        charts = _group_datasets(datasets)  # chart_group 으로 다중 시리즈 병합
+        content = self._narrate(answer, charts)
         charts_html = []
-        for i, ds in enumerate(datasets):
+        for i, ds in enumerate(charts):
             option = build_option(ds)
             comment = content.chart_comments[i] if i < len(content.chart_comments) else ""
-            charts_html.append(_chart_block(i, option, comment))
+            charts_html.append(_chart_block(i, option, comment, ds))
         return _render_page(content.title, content.summary, charts_html)
 
 
-def _chart_block(idx: int, option: dict, comment: str) -> str:
+def _group_datasets(datasets: list[dict]) -> list[dict]:
+    """chart_group 이 같은 데이터셋의 series 를 한 차트로 병합한다."""
+    groups: dict[str, dict] = {}
+    ordered: list[dict] = []
+    for ds in datasets:
+        key = ds.get("chart_group")
+        if not key:
+            ordered.append(ds)
+            continue
+        if key not in groups:
+            merged = {
+                "name": ds.get("name", "차트"),
+                "chart_type": ds.get("chart_type", "bar"),
+                "categories": list(ds.get("categories", [])),
+                "series": [],
+            }
+            groups[key] = merged
+            ordered.append(merged)
+        groups[key]["series"].extend(ds.get("series", []))
+    return ordered
+
+
+def _chart_block(idx: int, option: dict, comment: str, dataset: dict) -> str:
     cid = f"chart_{idx}"
     option_json = json.dumps(option, ensure_ascii=False)
     comment_html = f'<p class="comment">{html.escape(comment)}</p>' if comment else ""
@@ -97,6 +120,7 @@ def _chart_block(idx: int, option: dict, comment: str) -> str:
     <section class="card">
       <div id="{cid}" class="chart"></div>
       {comment_html}
+      {_data_table(dataset)}
     </section>
     <script>
       (function() {{
@@ -106,6 +130,34 @@ def _chart_block(idx: int, option: dict, comment: str) -> str:
         window.addEventListener("resize", function() {{ chart.resize(); }});
       }})();
     </script>"""
+
+
+def _data_table(dataset: dict) -> str:
+    """차트 아래에 원본 데이터 표를 함께 보여준다(투명성)."""
+    categories = [str(c) for c in dataset.get("categories", [])]
+    series = dataset.get("series", []) or []
+    if not categories or not series:
+        return ""
+    head = "".join(f"<th>{html.escape(str(s.get('name', '')))}</th>" for s in series)
+    rows = []
+    for i, cat in enumerate(categories):
+        cells = "".join(
+            f"<td>{_fmt(s.get('data', [])[i]) if i < len(s.get('data', [])) else ''}</td>"
+            for s in series
+        )
+        rows.append(f"<tr><th>{html.escape(cat)}</th>{cells}</tr>")
+    return (
+        '<details class="data"><summary>데이터 보기</summary>'
+        f"<table><thead><tr><th></th>{head}</tr></thead><tbody>"
+        + "".join(rows)
+        + "</tbody></table></details>"
+    )
+
+
+def _fmt(v) -> str:
+    if isinstance(v, float):
+        return f"{v:.4g}"
+    return html.escape(str(v))
 
 
 def _render_page(title: str, summary: str, charts_html: list[str]) -> str:
@@ -130,6 +182,11 @@ def _render_page(title: str, summary: str, charts_html: list[str]) -> str:
              box-shadow: 0 1px 3px rgba(0,0,0,.08); }}
     .chart {{ width: 100%; height: 380px; }}
     .comment {{ color: #555; margin: 8px 4px 0; line-height: 1.5; }}
+    .data {{ margin-top: 10px; }}
+    .data summary {{ cursor: pointer; color: #2563eb; font-size: .9rem; }}
+    table {{ border-collapse: collapse; margin-top: 8px; font-size: .85rem; width: 100%; }}
+    th, td {{ border: 1px solid #e5e7eb; padding: 4px 8px; text-align: right; }}
+    thead th {{ background: #f9fafb; }}
     footer {{ color: #999; font-size: .8rem; text-align: center; margin: 28px 0; }}
   </style>
 </head>

@@ -26,6 +26,7 @@ def _downstream_headers() -> dict[str, str]:
 
 
 class RunResponse(BaseModel):
+    session_id: str
     answer: str
     html: str
     datasets: list[dict]
@@ -40,19 +41,26 @@ def health() -> dict[str, str]:
 @app.post("/run", response_model=RunResponse, dependencies=[Depends(require_api_key)])
 async def run(
     prompt: str = Form(...),
-    file: UploadFile = File(...),
+    session_id: str | None = Form(default=None),
+    file: UploadFile | None = File(default=None),
 ) -> RunResponse:
-    data = await file.read()
     headers = _downstream_headers()
     timeout = httpx.Timeout(settings.request_timeout)
+
+    form: dict[str, str] = {"prompt": prompt}
+    if session_id:
+        form["session_id"] = session_id
+    files = None
+    if file is not None:
+        data = await file.read()
+        files = {"file": (file.filename, data, file.content_type or "application/octet-stream")}
 
     async with httpx.AsyncClient(timeout=timeout) as client:
         # 1) 분석
         try:
-            files = {"file": (file.filename, data, file.content_type or "application/octet-stream")}
             r = await client.post(
                 f"{settings.analyzer_url}/analyze",
-                data={"prompt": prompt},
+                data=form,
                 files=files,
                 headers=headers,
             )
@@ -76,6 +84,7 @@ async def run(
         html_doc = rr.json().get("html", "")
 
     return RunResponse(
+        session_id=analysis.get("session_id", ""),
         answer=analysis.get("answer", ""),
         html=html_doc,
         datasets=analysis.get("datasets", []),

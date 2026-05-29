@@ -14,6 +14,9 @@ class Settings(BaseSettings):
     api_key: str = ""
     workspace_dir: str = "/tmp/analyzer-workspace"
     max_upload_mb: int = 25
+    # 멀티턴 세션 보관 시간(초)과 최대 동시 세션 수.
+    session_ttl: int = 1800
+    max_sessions: int = 20
 
 
 settings = Settings()

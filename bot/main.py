@@ -1,10 +1,11 @@
-"""Discord 봇: /analyze 슬래시 커맨드로 CSV/Excel 파일을 분석한다.
+"""Discord 봇: CSV/Excel 분석 + ECharts 리포트.
 
-흐름:
-  1) 본인(ALLOWED_USER_ID)만 허용
-  2) 첨부 파일 확장자 검증(.csv/.xlsx/.xls)
-  3) defer() 후 analyzer REST(/analyze) 호출 (분석은 수초+ 걸릴 수 있음)
-  4) 결과 요약 + 차트 이미지를 follow-up 으로 전송 (verbose 면 코드 단계도)
+명령:
+  /analyze prompt file [preview]  : 새 분석 세션 시작(파일 업로드).
+  /followup prompt [preview]      : 같은 채널의 진행 중 세션에 후속 질문(멀티턴).
+
+흐름: 본인(ALLOWED_USER_ID)만 허용 → defer() → orchestrator /run 호출 →
+요약 + report.html 첨부. 채널별 session_id 를 기억해 멀티턴을 잇는다.
 """
 
 from __future__ import annotations
@@ -32,9 +33,10 @@ class AnalyzerBot(discord.Client):
         # 슬래시 커맨드만 사용하므로 특별한 intent 불필요.
         super().__init__(intents=discord.Intents.default())
         self.tree = app_commands.CommandTree(self)
+        # 채널 ID -> analyzer 세션 ID (멀티턴 연결, 봇 재시작 시 초기화)
+        self.sessions: dict[int, str] = {}
 
     async def setup_hook(self) -> None:
-        # 길드 ID 가 있으면 해당 서버에 즉시 등록, 없으면 글로벌 등록.
         if settings.discord_guild_id:
             guild = discord.Object(id=settings.discord_guild_id)
             self.tree.copy_global_to(guild=guild)
@@ -54,15 +56,23 @@ async def on_ready() -> None:
 
 
 def _is_allowed(user_id: int) -> bool:
-    # ALLOWED_USER_ID 미설정 시(로컬 테스트) 모두 허용.
     return settings.allowed_user_id is None or user_id == settings.allowed_user_id
 
 
-async def _call_backend(filename: str, data: bytes, prompt: str) -> dict:
-    """orchestrator /run 엔드포인트를 multipart 로 호출 (분석 + 리포트)."""
+async def _call_backend(
+    prompt: str,
+    *,
+    filename: str | None = None,
+    data: bytes | None = None,
+    session_id: str | None = None,
+) -> dict:
+    """orchestrator /run 호출 (분석 + 리포트). 파일/세션은 선택."""
     form = aiohttp.FormData()
     form.add_field("prompt", prompt)
-    form.add_field("file", data, filename=filename, content_type="application/octet-stream")
+    if session_id:
+        form.add_field("session_id", session_id)
+    if data is not None and filename:
+        form.add_field("file", data, filename=filename, content_type="application/octet-stream")
     headers = {"X-API-Key": settings.api_key} if settings.api_key else {}
     timeout = aiohttp.ClientTimeout(total=settings.request_timeout)
 
@@ -81,13 +91,28 @@ def _decode_images(images: list[str]) -> list[discord.File]:
     """data URI(base64 PNG) 목록을 discord.File 로 변환."""
     files: list[discord.File] = []
     for i, uri in enumerate(images, 1):
-        b64 = uri.split(",", 1)[-1]  # "data:image/png;base64," 접두 제거
+        b64 = uri.split(",", 1)[-1]
         try:
             raw = base64.b64decode(b64)
         except Exception:
             continue
         files.append(discord.File(io.BytesIO(raw), filename=f"chart_{i}.png"))
     return files
+
+
+async def _send_result(interaction: discord.Interaction, result: dict, preview: bool) -> None:
+    answer = (result.get("answer") or "").strip() or "(결과가 비어 있습니다.)"
+    if len(answer) > MAX_MSG:
+        answer = answer[:MAX_MSG] + "\n…(생략됨)"
+
+    files: list[discord.File] = []
+    html_doc = result.get("html") or ""
+    if html_doc:
+        files.append(discord.File(io.BytesIO(html_doc.encode("utf-8")), filename="report.html"))
+    if preview:
+        files.extend(_decode_images(result.get("images", []))[:9])
+
+    await interaction.followup.send(content=answer, files=files)
 
 
 @client.tree.command(name="analyze", description="CSV/Excel 파일을 업로드하면 요청에 맞게 분석합니다.")
@@ -103,43 +128,61 @@ async def analyze(
     preview: bool = False,
 ) -> None:
     if not _is_allowed(interaction.user.id):
-        await interaction.response.send_message(
-            "이 봇은 소유자만 사용할 수 있습니다.", ephemeral=True
-        )
+        await interaction.response.send_message("이 봇은 소유자만 사용할 수 있습니다.", ephemeral=True)
         return
 
-    fname = (file.filename or "").lower()
-    if not fname.endswith(ALLOWED_EXT):
+    if not (file.filename or "").lower().endswith(ALLOWED_EXT):
         await interaction.response.send_message(
             f"지원하지 않는 형식입니다. 허용: {', '.join(ALLOWED_EXT)}", ephemeral=True
         )
         return
 
-    # 분석은 오래 걸릴 수 있으므로 먼저 defer (3초 내 ack 필요).
     await interaction.response.defer(thinking=True)
-
     try:
         data = await file.read()
-        result = await _call_backend(file.filename, data, prompt)
-    except Exception as e:  # noqa: BLE001 - 사용자에게 에러를 전달
+        result = await _call_backend(prompt, filename=file.filename, data=data)
+    except Exception as e:  # noqa: BLE001
         log.exception("analyze failed")
         await interaction.followup.send(f"⚠️ 분석 중 오류가 발생했습니다:\n```\n{str(e)[:1500]}\n```")
         return
 
-    answer = (result.get("answer") or "").strip() or "(결과가 비어 있습니다.)"
-    if len(answer) > MAX_MSG:
-        answer = answer[:MAX_MSG] + "\n…(생략됨)"
+    # 새 세션 ID 를 채널에 기록 → 이후 /followup 으로 이어감.
+    if result.get("session_id") and interaction.channel_id:
+        client.sessions[interaction.channel_id] = result["session_id"]
 
-    files: list[discord.File] = []
-    # ECharts 리포트 HTML 을 파일로 첨부 (주 결과물).
-    html_doc = result.get("html") or ""
-    if html_doc:
-        files.append(discord.File(io.BytesIO(html_doc.encode("utf-8")), filename="report.html"))
-    # preview 옵션이면 정적 차트 미리보기도 첨부.
-    if preview:
-        files.extend(_decode_images(result.get("images", []))[:9])
+    await _send_result(interaction, result, preview)
 
-    await interaction.followup.send(content=answer, files=files)
+
+@client.tree.command(name="followup", description="진행 중인 분석에 후속 질문을 합니다(같은 채널).")
+@app_commands.describe(
+    prompt="후속 요청 (예: B지역만 따로 다시 그려줘)",
+    preview="정적 차트 이미지(matplotlib) 미리보기도 함께 첨부할지 여부",
+)
+async def followup(
+    interaction: discord.Interaction,
+    prompt: str,
+    preview: bool = False,
+) -> None:
+    if not _is_allowed(interaction.user.id):
+        await interaction.response.send_message("이 봇은 소유자만 사용할 수 있습니다.", ephemeral=True)
+        return
+
+    session_id = client.sessions.get(interaction.channel_id or -1)
+    if not session_id:
+        await interaction.response.send_message(
+            "이 채널에 진행 중인 분석이 없습니다. 먼저 `/analyze` 로 시작하세요.", ephemeral=True
+        )
+        return
+
+    await interaction.response.defer(thinking=True)
+    try:
+        result = await _call_backend(prompt, session_id=session_id)
+    except Exception as e:  # noqa: BLE001
+        log.exception("followup failed")
+        await interaction.followup.send(f"⚠️ 후속 분석 중 오류가 발생했습니다:\n```\n{str(e)[:1500]}\n```")
+        return
+
+    await _send_result(interaction, result, preview)
 
 
 def main() -> None:
