@@ -6,14 +6,19 @@ LLM(Google AI Studio / Gemini)이 분석 코드를 생성하고, **Jupyter 커�
 
 ## 현재 범위
 
-- ✅ **analyzer** 컨테이너 (REST API + Gemini + Jupyter 커널) — 본 구현
-- ⏳ **bot** 컨테이너 (Discord, 슬래시 커맨드) — 추후 추가 예정
+- ✅ **analyzer** 컨테이너 (REST API + Gemini + Jupyter 커널)
+- ✅ **bot** 컨테이너 (Discord, 슬래시 커맨드 `/analyze`)
 
 ```
-[Discord bot (예정)] ──REST──▶ [analyzer]  POST /analyze (파일 + 프롬프트)
-                                  │
-                                  ├─ Gemini 가 run_python 도구 호출
-                                  └─ Jupyter 커널에서 코드 실행 → 결과 피드백 루프
+[Discord bot]  /analyze (prompt + 첨부파일)
+     │  defer → REST
+     ▼
+[analyzer]  POST /analyze
+     ├─ Gemini 가 run_python 도구 호출
+     └─ Jupyter 커널에서 코드 실행 → 결과 피드백 루프
+     │
+     ▼  요약 + 차트 이미지
+[Discord bot]  follow-up 메시지로 전송
 ```
 
 ## 구성
@@ -25,6 +30,23 @@ LLM(Google AI Studio / Gemini)이 분석 코드를 생성하고, **Jupyter 커�
 | `analyzer/kernel.py` | Jupyter 커널 래퍼 (stdout/결과/그림/에러 수집) |
 | `analyzer/config.py` | 환경변수 설정 |
 | `analyzer/test_kernel.py` | 커널 스모크 테스트 (LLM 불필요) |
+| `bot/main.py` | Discord 봇: `/analyze` 슬래시 커맨드 → analyzer 호출 → 결과 전송 |
+| `bot/config.py` | 봇 환경변수 설정 |
+
+## Discord 봇 사용
+
+1. [Discord Developer Portal](https://discord.com/developers/applications) 에서 앱 생성 → **Bot Token** 발급.
+2. OAuth2 URL Generator 로 scope `bot` + `applications.commands`, 권한 `Send Messages` / `Attach Files` 선택 후 서버에 초대.
+3. `.env` 에 `DISCORD_TOKEN`, `DISCORD_GUILD_ID`, `ALLOWED_USER_ID` 채우기 (개발자 모드에서 "ID 복사").
+4. `docker compose up --build` 후 Discord 에서:
+
+   ```
+   /analyze prompt:"지역별 평균 매출을 구하고 추세를 그려줘" file:[CSV/Excel 첨부] verbose:False
+   ```
+
+   - `ALLOWED_USER_ID` 본인만 사용 가능 (그 외에는 거부).
+   - 분석이 길 수 있어 `defer` 후 결과를 follow-up 으로 전송.
+   - `verbose:True` 면 생성된 분석 코드 단계도 함께 표시.
 
 ## 실행
 
@@ -58,6 +80,7 @@ curl -X POST http://localhost:8000/analyze \
 - **입력 형식**: `.csv`, `.xlsx`, `.xls` 만 허용.
 - **세션 격리**: 요청마다 임시 작업 디렉토리 + 전용 커널 생성, 종료 시 정리.
 - **시각화**: 커널에서 `%matplotlib inline` 으로 PNG 를 캡처해 data URI 로 반환.
+- **봇 권한**: 슬래시 커맨드의 attachment 옵션으로 파일을 받으므로 message content intent 불필요.
 - **보안 샌드박싱 / 메시지 큐 / 관측성**: 차후 과제 (현재 범위 밖).
 
 ## 테스트

@@ -1,8 +1,9 @@
-# toy 프로젝트: 우선 analyzer 컨테이너만 구성.
-# Discord bot 컨테이너는 추후 추가 예정.
+# toy 프로젝트: analyzer(REST + Gemini + Jupyter) + Discord bot 구성.
 services:
   analyzer:
     build: ./analyzer
+    expose:
+      - "8000"
     ports:
       - "8000:8000"
     environment:
@@ -10,4 +11,16 @@ services:
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
       API_KEY: ${API_KEY:-}
       WORKSPACE_DIR: /tmp/analyzer-workspace
+    restart: unless-stopped
+
+  bot:
+    build: ./bot
+    depends_on:
+      - analyzer
+    environment:
+      DISCORD_TOKEN: ${DISCORD_TOKEN}
+      DISCORD_GUILD_ID: ${DISCORD_GUILD_ID:-}
+      ALLOWED_USER_ID: ${ALLOWED_USER_ID:-}
+      ANALYZER_URL: http://analyzer:8000
+      API_KEY: ${API_KEY:-}
     restart: unless-stopped
