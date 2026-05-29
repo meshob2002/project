@@ -86,8 +86,6 @@ class AnalysisAgent:
             system_instruction=SYSTEM_PROMPT.format(filename=filename),
             tools=[RUN_PYTHON_TOOL],
             temperature=0.2,
-            # 도구 호출을 직접 처리하기 위해 자동 호출 비활성화
-            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         )
 
         contents: list[types.Content] = [
