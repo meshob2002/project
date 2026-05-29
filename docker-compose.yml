@@ -1,11 +1,10 @@
-# toy 프로젝트: analyzer(REST + Gemini + Jupyter) + Discord bot 구성.
+# toy 프로젝트 파이프라인:
+#   bot → orchestrator → (analyzer → reporter)
 services:
   analyzer:
     build: ./analyzer
     expose:
       - "8000"
-    ports:
-      - "8000:8000"
     environment:
       GEMINI_API_KEY: ${GEMINI_API_KEY}
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
@@ -13,14 +12,37 @@ services:
       WORKSPACE_DIR: /tmp/analyzer-workspace
     restart: unless-stopped
 
+  reporter:
+    build: ./reporter
+    expose:
+      - "8000"
+    environment:
+      GEMINI_API_KEY: ${GEMINI_API_KEY}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
+      API_KEY: ${API_KEY:-}
+    restart: unless-stopped
+
+  orchestrator:
+    build: ./orchestrator
+    depends_on:
+      - analyzer
+      - reporter
+    ports:
+      - "8000:8000"   # 로컬 디버깅용 (POST /run)
+    environment:
+      ANALYZER_URL: http://analyzer:8000
+      REPORTER_URL: http://reporter:8000
+      API_KEY: ${API_KEY:-}
+    restart: unless-stopped
+
   bot:
     build: ./bot
     depends_on:
-      - analyzer
+      - orchestrator
     environment:
       DISCORD_TOKEN: ${DISCORD_TOKEN}
       DISCORD_GUILD_ID: ${DISCORD_GUILD_ID:-}
       ALLOWED_USER_ID: ${ALLOWED_USER_ID:-}
-      ANALYZER_URL: http://analyzer:8000
+      BACKEND_URL: http://orchestrator:8000
       API_KEY: ${API_KEY:-}
     restart: unless-stopped

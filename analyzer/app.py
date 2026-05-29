@@ -40,6 +40,7 @@ class AnalyzeResponse(BaseModel):
     answer: str
     steps: list[StepOut]
     images: list[str]  # data URI (base64 PNG)
+    datasets: list[dict]  # emit_dataset 로 등록된 차트 데이터
 
 
 @app.get("/health")
@@ -87,6 +88,7 @@ async def analyze(
             answer=result.answer,
             steps=[StepOut(code=s.code, output=s.output) for s in result.steps],
             images=[png_to_data_uri(img) for img in result.images],
+            datasets=result.datasets,
         )
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
